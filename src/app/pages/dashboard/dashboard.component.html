@@ -1,0 +1,236 @@
+<!-- ═══ Top Navbar ═══ -->
+<nav class="navbar">
+  <div class="navbar-brand">
+    <span class="logo-icon">🔐</span>
+    <span class="brand-text">SecureApp</span>
+  </div>
+  <div class="navbar-right">
+    <div class="health-indicator">
+      <span class="health-dot" [class.up]="healthStatus === 'UP'" [class.down]="healthStatus === 'DOWN'"></span>
+      <span class="health-label">{{ healthStatus || '...' }}</span>
+    </div>
+    <div class="user-info" *ngIf="user">
+      <span class="username">{{ user.firstName }} {{ user.lastName }}</span>
+      <span class="badge badge-primary" *ngFor="let role of user.roles">{{ role }}</span>
+    </div>
+    <button class="btn btn-danger btn-sm" (click)="logout()">Logout</button>
+  </div>
+</nav>
+
+<!-- ═══ Main Content ═══ -->
+<div class="dashboard-container">
+
+  <!-- Loading -->
+  <div *ngIf="loading" class="loading-state">
+    <div class="spinner" style="width:40px;height:40px;border-width:3px;"></div>
+    <p class="mt-3 text-muted">Loading dashboard...</p>
+  </div>
+
+  <!-- Error -->
+  <div *ngIf="error && !loading" class="alert alert-danger">
+    ❌ {{ error }}
+  </div>
+
+  <!-- Dashboard Content -->
+  <div *ngIf="!loading" class="dashboard-content">
+
+    <!-- Welcome Section -->
+    <div class="welcome-section">
+      <h1>Welcome, {{ user?.firstName }}! 👋</h1>
+      <p class="text-muted">{{ dashboardMessage }}</p>
+    </div>
+
+    <!-- Tab Navigation -->
+    <div class="tab-nav">
+      <button class="tab-btn" [class.active]="activeTab === 'overview'" (click)="activeTab = 'overview'">
+        📊 Overview
+      </button>
+      <button class="tab-btn" [class.active]="activeTab === 'profile'" (click)="activeTab = 'profile'">
+        👤 Profile
+      </button>
+      <button class="tab-btn" [class.active]="activeTab === 'security'" (click)="activeTab = 'security'">
+        🛡️ Security Tests
+      </button>
+    </div>
+
+    <!-- ─── Overview Tab ─── -->
+    <div *ngIf="activeTab === 'overview'" class="tab-content">
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-icon">🟢</div>
+          <div class="stat-info">
+            <div class="stat-value">{{ healthStatus }}</div>
+            <div class="stat-label">API Status</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon">🔑</div>
+          <div class="stat-info">
+            <div class="stat-value">Active</div>
+            <div class="stat-label">Session</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon">🛡️</div>
+          <div class="stat-info">
+            <div class="stat-value">DPoP</div>
+            <div class="stat-label">Proof-of-Possession</div>
+          </div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-icon">👥</div>
+          <div class="stat-info">
+            <div class="stat-value">{{ user?.roles?.length || 0 }}</div>
+            <div class="stat-label">Roles</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Admin Section -->
+      <div class="card mt-4" *ngIf="isAdmin()">
+        <div class="card-header">🔧 Admin Panel</div>
+        <button class="btn btn-primary btn-sm" (click)="loadAdminUsers()">Load Admin Users Endpoint</button>
+        <div *ngIf="adminMessage" class="alert alert-success mt-3">{{ adminMessage }}</div>
+        <div *ngIf="adminError" class="alert alert-danger mt-3">{{ adminError }}</div>
+      </div>
+
+      <!-- Non-admin notice -->
+      <div class="card mt-4" *ngIf="!isAdmin()">
+        <div class="card-header">ℹ️ Role Info</div>
+        <p class="text-muted">You have <strong>USER</strong> role. Admin endpoints will return 403 Forbidden — this is expected behavior.</p>
+      </div>
+    </div>
+
+    <!-- ─── Profile Tab ─── -->
+    <div *ngIf="activeTab === 'profile'" class="tab-content">
+      <div class="card">
+        <div class="card-header">👤 User Profile</div>
+        <div class="profile-grid" *ngIf="user">
+          <div class="profile-item">
+            <span class="profile-label">User ID</span>
+            <span class="profile-value">{{ user.id }}</span>
+          </div>
+          <div class="profile-item">
+            <span class="profile-label">Username</span>
+            <span class="profile-value">{{ user.username }}</span>
+          </div>
+          <div class="profile-item">
+            <span class="profile-label">Email</span>
+            <span class="profile-value">{{ user.email }}</span>
+          </div>
+          <div class="profile-item">
+            <span class="profile-label">Name</span>
+            <span class="profile-value">{{ user.firstName }} {{ user.lastName }}</span>
+          </div>
+          <div class="profile-item">
+            <span class="profile-label">Status</span>
+            <span class="profile-value">
+              <span class="badge" [ngClass]="user.enabled ? 'badge-success' : 'badge-danger'">
+                {{ user.enabled ? 'Active' : 'Disabled' }}
+              </span>
+            </span>
+          </div>
+          <div class="profile-item">
+            <span class="profile-label">Roles</span>
+            <span class="profile-value">
+              <span class="badge badge-primary" *ngFor="let role of user.roles" style="margin-right:4px;">{{ role }}</span>
+            </span>
+          </div>
+          <div class="profile-item">
+            <span class="profile-label">Last Login</span>
+            <span class="profile-value">{{ user.lastLogin || 'N/A' }}</span>
+          </div>
+          <div class="profile-item">
+            <span class="profile-label">Created</span>
+            <span class="profile-value">{{ user.createdAt || 'N/A' }}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Live fetch from /auth/me -->
+      <div class="card mt-4">
+        <div class="card-header">🔄 Live User Fetch (GET /api/auth/me)</div>
+        <button class="btn btn-outline btn-sm" (click)="fetchLiveUser()">Fetch from Server</button>
+        <div *ngIf="liveUserData" class="mt-3">
+          <pre class="code-block">{{ liveUserData | json }}</pre>
+        </div>
+      </div>
+    </div>
+
+    <!-- ─── Security Tests Tab ─── -->
+    <div *ngIf="activeTab === 'security'" class="tab-content">
+      <div class="card">
+        <div class="card-header">🧪 API Endpoint Tests</div>
+        <p class="text-muted mb-3">Click to test all API endpoints. Each request includes a fresh DPoP proof JWT signed with your session-bound ECDSA P-256 key.</p>
+
+        <button class="btn btn-primary" (click)="runApiTests()">
+          ▶️ Run All Tests
+        </button>
+
+        <div class="test-results mt-4" *ngIf="testResults.length > 0">
+          <table class="results-table">
+            <thead>
+              <tr>
+                <th>Endpoint</th>
+                <th>Status</th>
+                <th>Message</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr *ngFor="let test of testResults">
+                <td><code>{{ test.endpoint }}</code></td>
+                <td>{{ test.status }}</td>
+                <td>{{ test.message }}</td>
+                <td>{{ test.time }}ms</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Security Features Card -->
+      <div class="card mt-4">
+        <div class="card-header">🔒 Active Security Features</div>
+        <div class="feature-list">
+          <div class="feature-item">
+            <span class="feature-icon">✅</span>
+            <div>
+              <strong>DPoP Proof-of-Possession</strong>
+              <p class="text-muted">Every request includes a signed JWT (ES256) proving ownership of the session-bound key</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-icon">✅</span>
+            <div>
+              <strong>Session-Based Authentication</strong>
+              <p class="text-muted">JSESSIONID cookie with HttpOnly flag, stored in PostgreSQL via Spring Session JDBC</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-icon">✅</span>
+            <div>
+              <strong>CSRF Protection</strong>
+              <p class="text-muted">XSRF-TOKEN cookie + X-XSRF-TOKEN header on state-changing requests</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-icon">✅</span>
+            <div>
+              <strong>Session Fixation Protection</strong>
+              <p class="text-muted">Session ID rotated on login, old session invalidated</p>
+            </div>
+          </div>
+          <div class="feature-item">
+            <span class="feature-icon">✅</span>
+            <div>
+              <strong>Replay Protection</strong>
+              <p class="text-muted">Unique jti claim in DPoP proof prevents token replay attacks</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+</div>
