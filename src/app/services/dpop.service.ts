@@ -1,15 +1,17 @@
 import { Injectable } from '@angular/core';
 
 /**
- * DPoP (Demonstration of Proof-of-Possession) Service
+ * DPoP (Demonstration of Proof-of-Possession) Service — HttpOnly Cookie Mode
  *
  * Uses the browser's WebCrypto API to:
- * 1. Generate an ECDSA P-256 keypair
+ * 1. Generate an ECDSA P-256 keypair (public key exported as JWK for the proof header)
  * 2. Build DPoP proof JWTs (typ=dpop+jwt, alg=ES256)
  * 3. Sign proofs with the private key
  *
- * The keypair is generated once and stored in memory.
- * Every HTTP request gets a fresh proof with a unique jti and current iat.
+ * No `ath` claim is included because the JWT access token is stored in an HttpOnly
+ * cookie and is inaccessible to JavaScript.
+ *
+ * The keypair lives exclusively in memory; it is cleared on logout or page refresh.
  */
 @Injectable({ providedIn: 'root' })
 export class DpopService {
@@ -17,11 +19,11 @@ export class DpopService {
   private keyPair: CryptoKeyPair | null = null;
   private jwkPublicKey: JsonWebKey | null = null;
 
-  /** Generate a new ECDSA P-256 keypair (called once on app init or login) */
+  /** Generate a new ECDSA P-256 keypair (called once on login). */
   async generateKeyPair(): Promise<void> {
     this.keyPair = await crypto.subtle.generateKey(
       { name: 'ECDSA', namedCurve: 'P-256' },
-      false,   // extractable — needed to export the public key as JWK
+      true,    // extractable: true so the public key can be exported as JWK for the proof header
       ['sign', 'verify']
     );
     this.jwkPublicKey = await crypto.subtle.exportKey('jwk', this.keyPair.publicKey);
@@ -42,9 +44,13 @@ export class DpopService {
    * Create a DPoP proof JWT for the given HTTP method and URI.
    *
    * JWT structure:
-   *   Header: { typ: "dpop+jwt", alg: "ES256", jwk: <public-key> }
-   *   Payload: { jti: <uuid>, htm: <method>, htu: <uri>, iat: <epoch-seconds> }
-   *   Signature: ECDSA P-256 signature using the private key
+   *   Header:    { typ: "dpop+jwt", alg: "ES256", jwk: <public-key> }
+   *   Payload:   { jti: <uuid>, htm: <method>, htu: <uri>, iat: <epoch-seconds> }
+   *   Signature: ECDSA P-256 with SHA-256
+   *
+   * Note: No `ath` claim included because the JWT is stored in an HttpOnly cookie
+   * (inaccessible to JavaScript). The DPoP proof still binds to the specific request
+   * method/URI and proves possession of the keypair.
    */
   async createProof(method: string, uri: string): Promise<string> {
     if (!this.keyPair || !this.jwkPublicKey) {
@@ -83,7 +89,7 @@ export class DpopService {
       new TextEncoder().encode(signingInput)
     );
 
-    // Convert DER-style ArrayBuffer to raw r||s and Base64URL encode
+    // Convert raw r||s bytes to Base64URL
     const signatureBytes = new Uint8Array(signatureBuffer);
     const encodedSignature = this.base64UrlEncodeBuffer(signatureBytes);
 

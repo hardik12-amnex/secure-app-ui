@@ -1,5 +1,5 @@
 # ═══════════════════════════════════════════════════════════════════
-# PROMPT: Build Angular Frontend for SecureApp (DPoP + Session Auth)
+# PROMPT: Build Angular Frontend for SecureApp (DPoP + HttpOnly JWT)
 # ═══════════════════════════════════════════════════════════════════
 #
 # Use this prompt with an AI assistant to generate or regenerate
@@ -9,29 +9,29 @@
 
 ## Context
 
-I have a **Spring Boot 4.0.3 / Java 21** backend with the following security model:
+I have a **Spring Boot 4.0.3 / Java 21** backend with the following **secure stateless** security model:
 
-- **Session-based authentication** (JSESSIONID cookie, Spring Session JDBC with PostgreSQL)
-- **DPoP (Demonstration of Proof-of-Possession)** — RFC 9449 — binds an ECDSA P-256 keypair to the session
-- **CSRF protection** via `CookieCsrfTokenRepository` (XSRF-TOKEN cookie, X-XSRF-TOKEN header)
+- **Stateless JWT authentication** — server issues a short-lived JWT access token in an **HttpOnly, Secure, SameSite=Strict cookie** (not in response JSON)
+- **DPoP (Demonstration of Proof-of-Possession)** — RFC 9449 — binds the JWT to an ECDSA P-256 keypair held in the browser; every request includes a fresh proof
+- **No CSRF protection needed** — HttpOnly cookie ("same-site default") + custom DPoP header makes CSRF impossible
 - **Security headers**: CSP, HSTS, X-Frame-Options, X-Content-Type-Options, etc.
 - **CORS**: Only allows `http://localhost:4200`
 
-### Backend runs at: `http://localhost:8080/api`
+### Backend runs at: `http://localhost:8081/api`
 
 ### API Endpoints:
 
-| Method | Endpoint            | Auth | DPoP | Description              |
-|--------|---------------------|------|------|--------------------------|
-| GET    | /api/health         | ❌   | ❌   | Health check (public)    |
-| POST   | /api/auth/register  | ❌   | ❌   | Register user (public)   |
-| POST   | /api/auth/login     | ❌   | ✅   | Login + bind DPoP key    |
-| POST   | /api/auth/logout    | ✅   | ✅   | Logout                   |
-| GET    | /api/auth/me        | ✅   | ✅   | Get current user         |
-| GET    | /api/dashboard      | ✅   | ✅   | Dashboard (any auth user)|
-| GET    | /api/admin/users    | ✅   | ✅   | Admin only (ROLE_ADMIN)  |
+| Method | Endpoint            | Auth              | DPoP       | Description                        |
+|--------|---------------------|-------------------|------------|-----------------------------------|
+| GET    | /api/health         | ❌                | ❌         | Health check (public)             |
+| POST   | /api/auth/register  | ❌                | ❌         | Register user (public)            |
+| POST   | /api/auth/login     | ❌                | ✅ no ath  | Login → HttpOnly cookie issued    |
+| POST   | /api/auth/logout    | ✅ Cookie         | ✅         | Logout (invalidate JWT)           |
+| GET    | /api/auth/me        | ✅ Cookie         | ✅         | Get current user                  |
+| GET    | /api/dashboard      | ✅ Cookie         | ✅         | Dashboard (any auth user)         |
+| GET    | /api/admin/users    | ✅ Cookie (ADMIN) | ✅         | Admin only (ROLE_ADMIN)           |
 
-### API Response Format:
+### Standard API Response Format:
 ```json
 {
   "success": true/false,
@@ -47,6 +47,28 @@ I have a **Spring Boot 4.0.3 / Java 21** backend with the following security mod
 { "username": "string", "password": "string" }
 ```
 
+### Login Response (`data` field) — `JwtAuthResponse`:
+```json
+{
+  "accessToken": "eyJhbGciOiJFUzI1NiJ9...",
+  "tokenType": "Bearer",
+  "expiresIn": 3600,
+  "user": {
+    "id": 1,
+    "username": "testuser",
+    "email": "test@example.com",
+    "firstName": "Test",
+    "lastName": "User",
+    "roles": ["ROLE_USER"],
+    "createdAt": "2026-03-17T...",
+    "updatedAt": "2026-03-17T...",
+    "lastLogin": "2026-03-17T..."
+  }
+}
+```
+
+**Note:** The `accessToken` in the response is for reference only. The actual JWT is set by the server in an HttpOnly cookie and is not accessible to JavaScript.
+
 ### Registration Request Body:
 ```json
 {
@@ -56,24 +78,6 @@ I have a **Spring Boot 4.0.3 / Java 21** backend with the following security mod
   "lastName": "string",
   "password": "string (min 8 chars)",
   "confirmPassword": "string"
-}
-```
-
-### User Response (in data field):
-```json
-{
-  "id": 1,
-  "username": "testuser",
-  "email": "test@example.com",
-  "firstName": "Test",
-  "lastName": "User",
-  "phoneNumber": null,
-  "address": null,
-  "enabled": true,
-  "roles": ["ROLE_USER"],
-  "createdAt": "2026-03-12T...",
-  "updatedAt": "2026-03-12T...",
-  "lastLogin": "2026-03-12T..."
 }
 ```
 
@@ -89,26 +93,32 @@ Build an **Angular 19+ standalone** frontend application with the following:
 
 ### 1. DPoP Service (`dpop.service.ts`)
 - Use the browser's **WebCrypto API** (`crypto.subtle`)
-- Generate an **ECDSA P-256** keypair (`crypto.subtle.generateKey`)
+- Generate an **ECDSA P-256** keypair with `extractable: true` so the public key can be exported as JWK
 - Export the public key as JWK (`crypto.subtle.exportKey('jwk', ...)`)
 - Build DPoP proof JWTs with:
   - **Header**: `{ "typ": "dpop+jwt", "alg": "ES256", "jwk": { kty, crv, x, y } }`
   - **Payload**: `{ "jti": "<uuid>", "htm": "<HTTP method>", "htu": "<full URL>", "iat": <epoch seconds> }`
+  - **No `ath` claim** — the JWT is in an HttpOnly cookie, inaccessible to JavaScript
 - Sign with `crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, ...)`
 - Base64URL encode header, payload, and signature
 - Generate a **fresh proof** (new jti + iat) for **every** HTTP request
 - Store keypair in memory only (lost on page refresh — user must re-login)
 
 ### 2. HTTP Interceptors
-- **DPoP Interceptor**: Attaches `DPoP: <proof-jwt>` header to all requests except `/auth/register` and `/health`. Only attaches if keypair exists. Always sets `withCredentials: true`.
-- **CSRF Interceptor**: Reads `XSRF-TOKEN` cookie from `document.cookie`, attaches as `X-XSRF-TOKEN` header on POST/PUT/DELETE/PATCH requests.
+- **DPoP Interceptor** (`dpop.interceptor.ts`): For every non-public request that has a keypair:
+  - Attach `DPoP: <proof-jwt>` header (always)
+  - Set `withCredentials: true` so the browser auto-sends the HttpOnly JWT cookie
+  - Do NOT manually attach Authorization header — the cookie is automatic
+- **CSRF Interceptor** (`csrf.interceptor.ts`): **Not registered** — retained for reference only. HttpOnly cookies + DPoP proof in custom header eliminates CSRF.
 
 ### 3. Auth Service
-- `register(req)` — POST `/api/auth/register` (fetch CSRF token first via GET /health)
-- `login(req)` — Generate DPoP keypair → fetch CSRF token → POST `/api/auth/login`
-- `logout()` — POST `/api/auth/logout` → clear session + DPoP keys
+- `register(req)` — POST `/api/auth/register` (public, no token needed)
+- `login(req)` — Generate DPoP keypair → POST `/api/auth/login` → server sends HttpOnly JWT cookie (not in response body)
+- `logout()` — POST `/api/auth/logout` → wipe in-memory flag + DPoP keypair from memory
 - `getMe()` — GET `/api/auth/me`
-- Store login state in `sessionStorage`
+- `isLoggedIn` — in-memory flag; `true` only when user has logged in this session
+- No persistent storage — `localStorage`, `sessionStorage`, or token in memory. Browser automatically manages the HttpOnly cookie.
+- No `restoreSession()` — page refresh clears all auth state and requires re-login (correct for stateless architecture)
 
 ### 4. Pages
 - **Login Page** (`/login`): Username + password form, gradient background, calls `login()`
@@ -122,16 +132,15 @@ Build an **Angular 19+ standalone** frontend application with the following:
   - Logout button
 
 ### 5. Auth Guard
-- Checks `isLoggedIn` flag in AuthService
-- Tries to restore from `sessionStorage`
-- Redirects to `/login` if not authenticated
+- Checks `AuthService.isLoggedIn` (in-memory token present)
+- Redirects to `/login` if token absent — no session restoration
+- Page refresh always requires re-login (this is correct stateless behaviour)
 
 ### 6. Important Notes
-- Use `withCredentials: true` on all cross-origin requests (for JSESSIONID cookie)
-- The backend's CSRF cookie (`XSRF-TOKEN`) is `HttpOnly=false` so JS can read it
-- The backend's session cookie is configured with `secure=false`, `same-site=lax` for local HTTP dev
-- All requests to protected endpoints need BOTH the session cookie AND a valid DPoP proof
-- On page refresh, the DPoP keypair is lost — the user is effectively logged out and must re-login
+- **`withCredentials: true`** — required for all authenticated requests so the browser auto-sends the HttpOnly JWT cookie
+- **No CSRF token needed** — custom DPoP header + HttpOnly cookie (same-site default) makes CSRF impossible
+- All requests to protected endpoints automatically include the HttpOnly JWT cookie (browser-managed) PLUS a fresh DPoP proof in the `DPoP` header
+- On page refresh, the in-memory keypair is lost — the user must re-login to generate a new keypair (this is correct stateless behaviour)
 - The frontend runs on port 4200 (Angular default)
 
 ### 7. Running
@@ -140,7 +149,7 @@ Build an **Angular 19+ standalone** frontend application with the following:
 ```bash
 cd E:\Projects\Agristack\poc\SecureDemo
 mvn spring-boot:run
-# Runs at http://localhost:8080/api
+# Runs at http://localhost:8081/api
 ```
 
 **Frontend:**

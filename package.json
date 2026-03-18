@@ -1,7 +1,7 @@
 {
   "name": "secure-app-ui",
   "version": "1.0.0",
-  "description": "Angular frontend for SecureApp with DPoP + Session Auth",
+  "description": "Angular frontend for SecureApp with DPoP + Stateless JWT Auth",
   "scripts": {
     "ng": "ng",
     "start": "ng serve",

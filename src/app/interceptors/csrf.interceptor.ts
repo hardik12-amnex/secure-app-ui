@@ -1,36 +1,16 @@
 import { HttpInterceptorFn } from '@angular/common/http';
 
 /**
- * CSRF Interceptor
+ * CSRF Interceptor — NOT REGISTERED in stateless JWT mode.
  *
- * Reads the XSRF-TOKEN cookie (set by Spring's CookieCsrfTokenRepository)
- * and attaches it as the X-XSRF-TOKEN header on state-changing requests
- * (POST, PUT, DELETE, PATCH).
+ * CSRF protection is unnecessary when authentication is carried in a custom
+ * request header (Authorization: Bearer …) rather than a browser-managed
+ * cookie. Cross-origin requests cannot include custom headers without an
+ * explicit CORS pre-flight, so forged requests are blocked at the browser
+ * level without a synchronised token.
  *
- * Note: The cookie is HttpOnly=false so JavaScript can read it.
+ * This file is retained for reference. If the application is ever reverted
+ * to session/cookie-based authentication, re-add `csrfInterceptor` to the
+ * `withInterceptors([…])` array in app.config.ts.
  */
-export const csrfInterceptor: HttpInterceptorFn = (req, next) => {
-  // Only add CSRF token for state-changing methods
-  const csrfMethods = ['POST', 'PUT', 'DELETE', 'PATCH'];
-  if (!csrfMethods.includes(req.method.toUpperCase())) {
-    return next(req);
-  }
-
-  // Read the XSRF-TOKEN cookie
-  const csrfToken = getCookie('XSRF-TOKEN');
-  if (csrfToken) {
-    const cloned = req.clone({
-      setHeaders: { 'X-XSRF-TOKEN': csrfToken }
-    });
-    return next(cloned);
-  }
-
-  return next(req);
-};
-
-function getCookie(name: string): string | null {
-  const matches = document.cookie.match(
-    new RegExp('(?:^|; )' + name.replace(/([.$?*|{}()[\]\\/+^])/g, '\\$1') + '=([^;]*)')
-  );
-  return matches ? decodeURIComponent(matches[1]) : null;
-}
+export const csrfInterceptor: HttpInterceptorFn = (req, next) => next(req);

@@ -2,6 +2,7 @@ import { Injectable } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Observable, tap, firstValueFrom } from 'rxjs';
 import { DpopService } from './dpop.service';
+import { environment } from '../../environments/environment';
 
 export interface ApiResponse<T> {
   success: boolean;
@@ -26,6 +27,13 @@ export interface UserResponse {
   lastLogin: string;
 }
 
+export interface JwtAuthResponse {
+  accessToken: string;
+  tokenType: string;
+  expiresIn: number;
+  user: UserResponse;
+}
+
 export interface LoginRequest {
   username: string;
   password: string;
@@ -40,123 +48,85 @@ export interface SignUpRequest {
   confirmPassword: string;
 }
 
-const API_BASE = 'http://localhost:8081/api';
+const API_BASE = environment.apiUrl;
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
 
-  private currentUser: UserResponse | null = null;
+  /**
+   * In-memory flag indicating logged-in state.
+   * The actual JWT is stored in an HttpOnly cookie by the backend and cannot be
+   * accessed from JavaScript. This flag is cleared on page refresh, forcing re-login.
+   */
   private _isLoggedIn = false;
-  private csrfFetched = false;
+  private currentUser: UserResponse | null = null;
 
   constructor(
     private http: HttpClient,
     private dpopService: DpopService
   ) {}
 
+  /** True only when an in-memory logged-in flag is present. */
   get isLoggedIn(): boolean {
     return this._isLoggedIn;
   }
 
+  /** Returns the current user info. */
   get user(): UserResponse | null {
     return this.currentUser;
   }
 
-  /**
-   * Fetches the CSRF token by making a GET request to /health.
-   * Spring's CookieCsrfTokenRepository sets the XSRF-TOKEN cookie on first response.
-   * Must be called before any POST/PUT/DELETE request.
-   */
-  async ensureCsrfToken(): Promise<void> {
-    if (this.csrfFetched) return;
-    try {
-      await firstValueFrom(
-        this.http.get(`${API_BASE}/health`, { withCredentials: true })
-      );
-      this.csrfFetched = true;
-    } catch {
-      console.warn('Failed to fetch CSRF token from /health');
-    }
-  }
-
-  /** Register a new user (public endpoint — no DPoP needed) */
+  /** Register a new user (public endpoint — no DPoP or token needed). */
   async register(req: SignUpRequest): Promise<ApiResponse<UserResponse>> {
-    // Fetch CSRF token first
-    await this.ensureCsrfToken();
     return firstValueFrom(
-      this.http.post<ApiResponse<UserResponse>>(
-        `${API_BASE}/auth/register`, req,
-        { withCredentials: true }
-      )
+      this.http.post<ApiResponse<UserResponse>>(`${API_BASE}/auth/register`, req)
     );
   }
 
   /**
-   * Login — generates a DPoP keypair, creates a proof, and sends it.
-   * The DPoP proof is attached via the HTTP interceptor automatically,
-   * but for login we need to ensure the keypair exists BEFORE the request.
+   * Login — generates a DPoP keypair, attaches a proof via the interceptor,
+   * and the server sends back the JWT in an HttpOnly, Secure, SameSite=Strict cookie.
+   * Frontend stores user info and sets _isLoggedIn flag.
    */
-  async login(req: LoginRequest): Promise<ApiResponse<UserResponse>> {
-    // Fetch CSRF token first
-    await this.ensureCsrfToken();
-
-    // Generate fresh keypair for this session
+  async login(req: LoginRequest): Promise<ApiResponse<JwtAuthResponse>> {
+    // Generate a fresh ECDSA P-256 keypair for this session.
+    // The interceptor picks it up and attaches the DPoP proof to the request.
     await this.dpopService.generateKeyPair();
 
-    const result = await firstValueFrom(
-      this.http.post<ApiResponse<UserResponse>>(
-        `${API_BASE}/auth/login`, req,
-        { withCredentials: true }
-      ).pipe(
+    return firstValueFrom(
+      this.http.post<ApiResponse<JwtAuthResponse>>
+        (`${API_BASE}/auth/login`, req, { withCredentials: true }).pipe(
         tap(response => {
-          if (response.success) {
-            this.currentUser = response.data;
+          if (response.success && response.data?.user) {
             this._isLoggedIn = true;
-            sessionStorage.setItem('isLoggedIn', 'true');
-            sessionStorage.setItem('user', JSON.stringify(response.data));
+            this.currentUser = response.data.user;
           }
         })
       )
     );
-
-    return result;
   }
 
-  /** Logout — clears session and DPoP keys */
+  /**
+   * Logout — notifies the server (which can blocklist the token),
+   * then wipes the DPoP keypair and logged-in state from memory.
+   */
   logout(): Observable<ApiResponse<null>> {
-    return this.http.post<ApiResponse<null>>(
-      `${API_BASE}/auth/logout`, {},
-      { withCredentials: true }
-    ).pipe(
-      tap(() => {
-        this.clearSession();
-      })
+    return this.http.post<ApiResponse<null>>
+      (`${API_BASE}/auth/logout`, {}, { withCredentials: true }).pipe(
+      tap(() => this.clearSession())
     );
   }
 
-  /** Get current user info */
+  /** Get current user info (requires valid HttpOnly JWT cookie + DPoP proof). */
   getMe(): Observable<ApiResponse<UserResponse>> {
-    return this.http.get<ApiResponse<UserResponse>>(
-      `${API_BASE}/auth/me`,
-      { withCredentials: true }
-    );
+    return this.http.get<ApiResponse<UserResponse>>
+      (`${API_BASE}/auth/me`, { withCredentials: true });
   }
 
-  /** Restore session from sessionStorage on app reload */
-  restoreSession(): void {
-    const isLoggedIn = sessionStorage.getItem('isLoggedIn');
-    const userData = sessionStorage.getItem('user');
-    if (isLoggedIn === 'true' && userData) {
-      this._isLoggedIn = true;
-      this.currentUser = JSON.parse(userData);
-    }
-  }
-
+  /** Wipes in-memory auth state. Called on logout or 401 reception. */
   clearSession(): void {
-    this.currentUser = null;
     this._isLoggedIn = false;
+    this.currentUser = null;
     this.dpopService.clearKeyPair();
-    sessionStorage.removeItem('isLoggedIn');
-    sessionStorage.removeItem('user');
   }
 }
